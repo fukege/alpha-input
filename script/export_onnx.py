@@ -10,7 +10,7 @@ from typing import Dict, Optional
 
 # Import quantization modules
 from onnxruntime.quantization import quantize_dynamic, QuantType
-from awq import AutoAWQForCausalLM
+#from awq import AutoAWQForCausalLM
 
 
 class QwenBaseOnnxConfig(OnnxConfig):

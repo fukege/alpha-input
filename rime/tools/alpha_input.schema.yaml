@@ -1,0 +1,42 @@
+# Rime schema
+# encoding: utf-8
+
+schema:
+  schema_id: alpha_input
+  name: alpha-input
+  version: "0.1.alpha-input"
+  author:
+    - alpha-input
+  description: |
+    alpha-input 过滤器插件示例：在候选列表插入 test。
+
+engine:
+  processors:
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - echo_translator
+  filters:
+    - alpha_input
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+
+punctuator:
+  import_preset: default
+
+# alpha_input 过滤器配置
+alpha_input:
+  # 上下文窗口大小：保留最近 N 次提交的文字，超过后自动删除最早的内容
+  context_window_size: 100
+
+

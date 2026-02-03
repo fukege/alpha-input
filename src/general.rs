@@ -47,6 +47,8 @@ pub enum GeneralError {
     TokenizerFileNotFound(String),
     #[error("Tokenizer loading error: {0}")]
     TokenizerLoading(String),
+    #[error("Tokenizer error: {0}")]
+    Tokenizer(String),
     #[error("Invalid optimization level: {0}")]
     InvalidOptimizationLevel(i32),
     #[error("Input exceeds maximum length: {0} tokens (max: {1})")]
