@@ -38,5 +38,14 @@ punctuator:
 alpha_input:
   # 上下文窗口大小：保留最近 N 次提交的文字，超过后自动删除最早的内容
   context_window_size: 100
+  
+  # 相似度排序配置
+  similarity_enabled: true
+  # 用于排序的候选词数量（只对前 N 个候选词进行相似度计算和排序）
+  candidate_count_for_sorting: 10
+  # 模型路径配置
+  model_path: "/home/kar/code/alpha-input/model/model.onnx"
+  tokenizer_path: "/home/kar/code/alpha-input/model/tokenizer.json"
+  lmdb_path: "/home/kar/code/alpha-input/model/embeddings_lmdb_v2"
 
 
