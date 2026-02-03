@@ -1,36 +1,16 @@
+use anyhow::{bail, Context, Result};
 use ndarray::{Array1, Axis};
 use crate::model::Model;
-use crate::general::{General, GeneralError};
+use crate::general::General;
 use crate::lmdb::EmbeddingDb;
 use std::marker::PhantomData;
 use onnxruntime::TypeToTensorElementDataType;
 use num_traits::FromPrimitive;
-use ndarray::ShapeError;
-use thiserror::Error;
 use tracing::{info, debug, instrument};
-use serde::Deserialize;
-
-#[derive(Error, Debug)]
-pub enum PredictiveError {
-    #[error("Model error: {0}")]
-    Model(GeneralError),
-    #[error("Database error: {0}")]
-    Database(#[from] anyhow::Error),
-    #[error("NDArray error: {0}")]
-    NDArray(ShapeError),
-    #[error("Candidate not found in DB: {0}")]
-    CandidateNotFound(String),
-    #[error("Could not read model config: {0}")]
-    ConfigError(String),
-}
-
-#[derive(Deserialize)]
-struct ModelConfig {
-    hidden_size: usize,
-}
+// serde::Deserialize 之前用于读取模型配置；当前版本未使用，先移除避免 unused import
 
 pub struct PredictiveSimilarity<T> {
-    model: Box<dyn Model<T, Error = GeneralError>>,
+    model: Box<dyn Model<T>>,
     embedding_db: EmbeddingDb,
     _phantom: PhantomData<T>,
 }
@@ -47,13 +27,20 @@ where
         optimization_level: i32,
         max_input_length: usize,
         inference_hardware: &str,
-    ) -> Result<Self, PredictiveError> {
+    ) -> Result<Self> {
         info!("Initializing PredictiveSimilarity with model_path: {}, tokenizer_path: {}, lmdb_path: {}", model_path, tokenizer_path, lmdb_path);
 
-        let model = General::new(model_path, tokenizer_path, optimization_level, max_input_length, inference_hardware).map_err(PredictiveError::Model)?;
+        let model = General::new(
+            model_path,
+            tokenizer_path,
+            optimization_level,
+            max_input_length,
+            inference_hardware,
+        )
+        .context("initialize ONNX general model")?;
         info!("Model initialized successfully.");
 
-        let embedding_db = EmbeddingDb::new(lmdb_path, hidden_size)?;
+        let embedding_db = EmbeddingDb::new(lmdb_path, hidden_size).context("initialize LMDB embedding DB")?;
         info!("LMDB manager initialized successfully.");
 
         Ok(Self {
@@ -68,9 +55,12 @@ where
         &self,
         input: &str,
         candidates: &[String],
-    ) -> Result<Vec<(String, f32)>, PredictiveError> {
+    ) -> Result<Vec<(String, f32)>> {
         debug!("Computing similarities for input: {} with {} candidates.", input, candidates.len());
-        let target_vec_t = self.model.get_predict_vector(input).map_err(PredictiveError::Model)?;
+        let target_vec_t = self
+            .model
+            .get_predict_vector(input)
+            .context("get prediction vector for input text")?;
         let target_vec: Array1<f32> = target_vec_t.row(0).mapv(|x| x.into());
         let target_norm = target_vec.dot(&target_vec).sqrt();
         debug!("Target vector and norm computed.");
@@ -81,22 +71,25 @@ where
         for cand in candidates {
             debug!("Getting embedding for candidate: {}", cand);
 
-            let encoding = tokenizer.encode(cand.as_str(), false)
-                .map_err(|e| PredictiveError::Model(GeneralError::Tokenizer(e.to_string())))?;
+            let encoding = tokenizer
+                .encode(cand.as_str(), false)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))
+                .with_context(|| format!("tokenize candidate: {}", cand))?;
 
             let token_id = match encoding.get_ids().get(0) {
                 Some(&id) => id,
-                None => return Err(PredictiveError::CandidateNotFound(cand.to_string())),
+                None => bail!("Candidate not found in tokenizer output: {}", cand),
             };
 
             let emb_option = self.embedding_db.get_token_embedding(token_id)?;
-            let emb = emb_option.ok_or_else(|| PredictiveError::CandidateNotFound(cand.to_string()))?;
+            let emb = emb_option.ok_or_else(|| anyhow::anyhow!("Candidate not found in DB: {}", cand))?;
             candidate_embs.push(emb);
         }
         let stacked_embs = ndarray::stack(
             Axis(0),
             &candidate_embs.iter().map(|e| e.view()).collect::<Vec<_>>(),
-        ).map_err(PredictiveError::NDArray)?;
+        )
+        .context("stack candidate embeddings")?;
         debug!("Candidate embeddings stacked.");
 
         let dots = stacked_embs.dot(&target_vec);

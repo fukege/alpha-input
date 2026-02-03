@@ -1,12 +1,11 @@
+use anyhow::Result;
 use ndarray::Array2;
 use tokenizers::Tokenizer;
 
-/// Generic trait for text embedding models
-/// 
-/// This trait provides a common interface for different types of embedding models,
-/// allowing for easy swapping between implementations (ONNX, PyTorch, etc.)
+/// 通用文本向量模型接口，统一返回 anyhow::Result，便于向上传递错误上下文
 pub trait Model<T> {
-    type Error: std::error::Error + 'static;
+    /// 获取输入文本对应的向量
+    fn get_predict_vector(&self, input: &str) -> Result<Array2<T>>;
 
     /// Get embedding vector for input text
     /// 

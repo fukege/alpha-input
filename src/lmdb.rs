@@ -7,6 +7,7 @@ use heed::{
 };
 use ndarray::Array1;
 use std::path::Path;
+use tracing::{debug, instrument};
 
 /// 词向量数据库封装
 pub struct EmbeddingDb {
@@ -22,19 +23,24 @@ impl EmbeddingDb {
     ///
     /// path: LMDB 文件夹路径
     /// hidden_size: 模型的 hidden_size (例如 0.6B 可能是 896 或 1024，需手动指定或从 config 读取)
+    #[instrument(skip(path))]
     pub fn new<P: AsRef<Path>>(path: P, hidden_size: usize) -> Result<Self> {
+        let path_ref = path.as_ref();
+        debug!("Opening LMDB environment at {:?}", path_ref);
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(10 * 1024 * 1024) // 这里的 map_size 读取时不需要很大，只要非0即可，LMDB会自动调整
                 .max_dbs(1)
-                .open(path)
+                .open(path_ref)
                 .context("无法打开 LMDB 环境")?
         };
 
         // 打开默认数据库（未命名）
-        let mut wtxn = env.write_txn()?;
-        let db = env.create_database(&mut wtxn, None).context("无法打开默认数据库")?;
-        wtxn.commit()?;
+        let mut wtxn = env.write_txn().context("创建写事务以打开默认数据库")?;
+        let db = env
+            .create_database(&mut wtxn, None)
+            .context("无法打开默认数据库")?;
+        wtxn.commit().context("提交默认数据库初始化事务失败")?;
 
         Ok(Self {
             env,
@@ -46,13 +52,16 @@ impl EmbeddingDb {
     /// 获取 Token 对应的词向量
     ///
     /// 返回: Option<Array1<f32>>。如果 Token 存在返回向量，否则返回 None。
+    #[instrument(skip(self))]
     pub fn get_token_embedding(&self, token_id: u32) -> Result<Option<Array1<f32>>> {
+        debug!("Reading embedding for token_id {}", token_id);
         // 开启一个只读事务
-        let rtxn = self.env.read_txn()?;
+        let rtxn = self.env.read_txn().context("创建只读事务失败")?;
 
         // 查询数据库
         match self.db.get(&rtxn, &token_id)? {
             Some(bytes) => {
+                debug!("Embedding bytes length: {}", bytes.len());
                 // 安全检查：字节长度是否符合 float32 的倍数
                 if bytes.len() % 4 != 0 {
                     return Err(anyhow::anyhow!("数据损坏: 字节长度不是 4 的倍数"));

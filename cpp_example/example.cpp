@@ -38,7 +38,8 @@ int main() {
 
         std::cout << "PredictiveSimilarity instance created." << std::endl;
 
-        std::getchar();
+        for(;;){
+            std::getchar();
         // Define input and candidates
         std::string input_str = "明天就要考试了,现在要";
         std::vector<std::string> candidate_strs = {"复习", "风险", "方向"};
@@ -62,7 +63,8 @@ int main() {
             // Access candidate as a std::string for printing
             std::cout << "  Candidate: '" << static_cast<std::string>(sim.candidate) << "', Similarity: " << sim.similarity << std::endl;
         }
-
+        }
+        
     } catch (const rust::Error& e) {
         std::cerr << "Rust error: " << e.what() << std::endl;
         return 1;
