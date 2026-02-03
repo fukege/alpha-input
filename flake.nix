@@ -18,6 +18,9 @@
         devShells.default = pkgs.mkShell.override {
           stdenv = pkgs.clangStdenv;
         } {
+          nativeBuildInputs = with pkgs; [
+            pkg-config
+          ];
           buildInputs = with pkgs; [
             # Python environment
             (python3.withPackages (ps: with ps; [
@@ -61,7 +64,8 @@
           '';
           # or
           env = {
-            RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
+            #RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
+            PKG_CONFIG_PATH="${pkgs.openssl.dev}/lib/pkgconfig";
           };
         };
       }

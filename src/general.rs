@@ -2,16 +2,21 @@ use crate::model::Model;
 use ndarray::{Array, Array2, Axis, CowArray};
 use num_traits::FromPrimitive;
 use onnxruntime::TypeToTensorElementDataType;
-use ort::{Environment, OrtError, Session, SessionBuilder, Value, tensor::TensorDataToType};
+use ort::{
+    environment::Environment,
+    session::{Session, builder::SessionBuilder, builder::GraphOptimizationLevel},
+    value::Value,
+    Error as OrtError,
+};
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokenizers::Tokenizer;
 use thiserror::Error;
 use tracing::{info, debug, instrument, trace};
 
 /// General model implementation using ONNX Runtime
 pub struct General<T> {
-    session: Session,
+    session: Mutex<Session>,
     tokenizer: Tokenizer,
     max_input_length: usize,
     _phantom: PhantomData<T>,
@@ -53,9 +58,11 @@ pub enum GeneralError {
     InvalidOptimizationLevel(i32),
     #[error("Input exceeds maximum length: {0} tokens (max: {1})")]
     InputTooLong(usize, usize),
+    #[error("Session lock error: {0}")]
+    SessionLock(String),
 }
 
-impl<T: TypeToTensorElementDataType + Clone + TensorDataToType + FromPrimitive> Model<T>
+impl<T: TypeToTensorElementDataType + Clone + FromPrimitive> Model<T>
     for General<T>
 {
     type Error = GeneralError;
@@ -91,30 +98,53 @@ impl<T: TypeToTensorElementDataType + Clone + TensorDataToType + FromPrimitive> 
             return Err(GeneralError::EmptySequence);
         }
 
-        let input_ids_array = CowArray::from(
-            Array::from_shape_vec((1, input_ids_len), input_ids)
-                .map_err(|e| GeneralError::ArrayCreation(e.to_string()))?
-                .into_dyn(),
-        );
-        let attention_mask_array = CowArray::from(
-            Array::from_shape_vec((1, attention_mask_len), attention_mask)
-                .map_err(|e| GeneralError::ArrayCreation(e.to_string()))?
-                .into_dyn(),
-        );
-        let inputs = vec![
-            Value::from_array(self.session.allocator(), &input_ids_array)
-                .map_err(GeneralError::ValueCreation)?,
-            Value::from_array(self.session.allocator(), &attention_mask_array)
-                .map_err(GeneralError::ValueCreation)?,
+        // Lock session for mutable access
+        let mut session = self.session.lock().map_err(|e| {
+            debug!("Failed to lock session: {}", e);
+            GeneralError::SessionLock(format!("{}", e))
+        })?;
+        
+        // Convert arrays to Vec and create Value using from_array
+        let input_ids_vec: Vec<i64> = input_ids;
+        let attention_mask_vec: Vec<i64> = attention_mask;
+        
+        // Create Value using from_array with shape and data
+        let input_ids_value = Value::from_array(([1, input_ids_len], input_ids_vec))
+            .map_err(|e| {
+                debug!("Failed to create input_ids value: {}", e);
+                GeneralError::ValueCreation(e)
+            })?;
+        let attention_mask_value = Value::from_array(([1, attention_mask_len], attention_mask_vec))
+            .map_err(|e| {
+                debug!("Failed to create attention_mask value: {}", e);
+                GeneralError::ValueCreation(e)
+            })?;
+        
+        let inputs = [
+            input_ids_value.into(),
+            attention_mask_value.into(),
         ];
         debug!("Input tensors created.");
 
         // Run inference and obtain a view of the output tensor without copying.
         debug!("Running ONNX inference...");
-        let outputs = self.session.run(inputs).map_err(GeneralError::Inference)?;
+        let outputs = session.run(inputs).map_err(|e| {
+            debug!("Inference error: {}", e);
+            GeneralError::Inference(e)
+        })?;
         debug!("Inference completed.");
-        let last_hidden_state = outputs[0].try_extract::<f32>().map_err(GeneralError::TensorExtraction)?;
-        let last_hidden_state_view = last_hidden_state.view();
+        let last_hidden_state = outputs[0].try_extract_tensor::<f32>()
+            .map_err(|e| {
+                debug!("Tensor extraction error: {}", e);
+                GeneralError::TensorExtraction(e)
+            })?;
+        let (shape, data) = last_hidden_state;
+        let shape_slice: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
+        let last_hidden_state_view = ndarray::ArrayView::from_shape(shape_slice.as_slice(), data)
+            .map_err(|e| {
+                debug!("Failed to create array view: {}", e);
+                GeneralError::TensorExtraction(OrtError::from(Box::new(e) as Box<dyn std::error::Error + Send + Sync>))
+            })?;
         trace!("Last hidden state extracted. Shape: {:?}", last_hidden_state_view.shape());
 
         // The shape is typically (batch_size, sequence_length, hidden_size).
@@ -150,7 +180,7 @@ impl<T: TypeToTensorElementDataType + Clone + TensorDataToType + FromPrimitive> 
     }
 }
 
-impl<T: TypeToTensorElementDataType + Clone + TensorDataToType + FromPrimitive> General<T> {
+impl<T: TypeToTensorElementDataType + Clone + FromPrimitive> General<T> {
     #[instrument(skip_all, fields(model_path = model_path, tokenizer_path = tokenizer_path))]
     pub fn new(model_path: &str, tokenizer_path: &str, optimization_level: i32, max_input_length: usize, inference_hardware: &str) -> Result<Self, GeneralError> {
         info!("Initializing General model with optimization_level: {}, max_input_length: {}, inference_hardware: {}", optimization_level, max_input_length, inference_hardware);
@@ -160,7 +190,7 @@ impl<T: TypeToTensorElementDataType + Clone + TensorDataToType + FromPrimitive> 
         info!("Tokenizer loaded.");
 
         Ok(Self {
-            session,
+            session: Mutex::new(session),
             tokenizer,
             max_input_length,
             _phantom: PhantomData,
@@ -178,14 +208,14 @@ impl<T: TypeToTensorElementDataType + Clone + TensorDataToType + FromPrimitive> 
 
         // Create ONNX Runtime environment and build a session
         debug!("Creating ONNX Runtime environment.");
-        let environment = Arc::new(Environment::builder().with_name("test").build().map_err(GeneralError::EnvironmentCreation)?);
+        // In ort 2.0, Environment is managed internally by SessionBuilder
         debug!("Environment created. Building session...");
-        let mut builder = SessionBuilder::new(&environment).map_err(GeneralError::SessionBuilder)?;
+        let mut builder = SessionBuilder::new().map_err(GeneralError::SessionBuilder)?;
         let opt_level = match optimization_level {
-            0 => ort::GraphOptimizationLevel::Disable,
-            1 => ort::GraphOptimizationLevel::Level1,
-            2 => ort::GraphOptimizationLevel::Level2,
-            3 => ort::GraphOptimizationLevel::Level3,
+            0 => GraphOptimizationLevel::Disable,
+            1 => GraphOptimizationLevel::Level1,
+            2 => GraphOptimizationLevel::Level2,
+            3 => GraphOptimizationLevel::Level3,
             _ => {
                 info!("Invalid optimization level: {}", optimization_level);
                 return Err(GeneralError::InvalidOptimizationLevel(optimization_level));
@@ -200,12 +230,13 @@ impl<T: TypeToTensorElementDataType + Clone + TensorDataToType + FromPrimitive> 
                 .map_err(GeneralError::SessionBuilder)?;
         }
 
-        let session = builder.with_model_from_file(model_path).map_err(GeneralError::ModelLoading)?;
+        let session = builder.commit_from_file(model_path).map_err(GeneralError::ModelLoading)?;
         debug!("Model loaded into session.");
 
         // Print model input names for debugging
-        for input in session.inputs.iter() {
-            debug!("Model input name: {:?}", input.name);
+        let inputs = session.inputs();
+        for input in inputs {
+            debug!("Model input name: {:?}", input.name());
         }
         info!("Session loaded successfully.");
         Ok(session)

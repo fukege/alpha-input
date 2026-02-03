@@ -4,14 +4,11 @@ use crate::general::{General, GeneralError};
 use crate::lmdb::EmbeddingDb;
 use std::marker::PhantomData;
 use onnxruntime::TypeToTensorElementDataType;
-use ort::tensor::TensorDataToType;
 use num_traits::FromPrimitive;
 use ndarray::ShapeError;
 use thiserror::Error;
 use tracing::{info, debug, instrument};
 use serde::Deserialize;
-use std::fs;
-use std::path::Path;
 
 #[derive(Error, Debug)]
 pub enum PredictiveError {
@@ -40,7 +37,7 @@ pub struct PredictiveSimilarity<T> {
 
 impl<T> PredictiveSimilarity<T>
 where
-    T: TypeToTensorElementDataType + Clone + Into<f32> + TensorDataToType + FromPrimitive + 'static,
+    T: TypeToTensorElementDataType + Clone + Into<f32> + FromPrimitive + 'static,
 {
     pub fn new(
         model_path: &str,
