@@ -102,49 +102,30 @@ if(ONNXRUNTIME_LIB_DIR)
 endif()
 
 # Set RPATH to find dynamic libraries at runtime
-# This ensures the executable can find libalpha_input.so and libonnxruntime.so
-# Note: libalpha_input.so depends on libonnxruntime.so.1.8.1, so we need both paths
+# For deployment we want relative paths: place sample_console, libalpha_input.so
+# and libonnxruntime.so into the same directory and use $ORIGIN.
+set_target_properties(sample_console PROPERTIES
+  SKIP_BUILD_RPATH FALSE
+  BUILD_WITH_INSTALL_RPATH FALSE
+  BUILD_RPATH "\$ORIGIN"
+  INSTALL_RPATH "\$ORIGIN"
+)
+message(STATUS "Setting sample_console RPATH to \$ORIGIN for deployment-friendly relative paths")
+
+# Optionally fix libalpha_input.so so it also uses \$ORIGIN to locate libonnxruntime.so.
 if(ONNXRUNTIME_LIB_DIR)
-  # Use absolute paths in RPATH to ensure libraries can be found
-  # BUILD_RPATH is used when running from build directory
-  # INSTALL_RPATH is used after installation
-  set_target_properties(sample_console PROPERTIES
-    SKIP_BUILD_RPATH FALSE
-    BUILD_WITH_INSTALL_RPATH FALSE
-    BUILD_RPATH "${RUST_LIB_DIR};${ONNXRUNTIME_LIB_DIR}"
-    INSTALL_RPATH "${RUST_LIB_DIR};${ONNXRUNTIME_LIB_DIR}"
-  )
-  message(STATUS "Setting RPATH:")
-  message(STATUS "  RUST_LIB_DIR: ${RUST_LIB_DIR}")
-  message(STATUS "  ONNXRUNTIME_LIB_DIR: ${ONNXRUNTIME_LIB_DIR}")
-  
-  # Fix libalpha_input.so RPATH to include onnxruntime path
-  # This is necessary because when libalpha_input.so is loaded, the dynamic linker
-  # checks its own RPATH first, not the executable's RPATH
   find_program(PATCHELF patchelf)
   if(PATCHELF)
-    # Get current RPATH and append onnxruntime path if not already present
     add_custom_command(TARGET sample_console POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E echo "Fixing RPATH in libalpha_input.so..."
-      COMMAND ${PATCHELF} --set-rpath "${ONNXRUNTIME_LIB_DIR}:${RUST_LIB_DIR}" ${RUST_MAIN_LIB}
-      COMMENT "Fixing RPATH in libalpha_input.so to include onnxruntime path"
+      COMMAND ${CMAKE_COMMAND} -E echo "Fixing RPATH in libalpha_input.so to \$ORIGIN"
+      COMMAND ${PATCHELF} --set-rpath "\$ORIGIN" ${RUST_MAIN_LIB}
+      COMMENT "Fixing RPATH in libalpha_input.so to use relative \$ORIGIN"
       VERBATIM
     )
-    message(STATUS "Will fix libalpha_input.so RPATH using patchelf")
+    message(STATUS "Will fix libalpha_input.so RPATH to \$ORIGIN using patchelf (tools)")
   else()
-    message(WARNING "patchelf not found, libalpha_input.so RPATH will not be fixed")
-    message(WARNING "You may need to set LD_LIBRARY_PATH=${ONNXRUNTIME_LIB_DIR} at runtime")
+    message(WARNING "patchelf not found, libalpha_input.so RPATH will not be fixed for tools build")
   endif()
-else()
-  # Even if we didn't find onnxruntime, set rpath for libalpha_input.so
-  set_target_properties(sample_console PROPERTIES
-    SKIP_BUILD_RPATH FALSE
-    BUILD_WITH_INSTALL_RPATH FALSE
-    BUILD_RPATH "${RUST_LIB_DIR}"
-    INSTALL_RPATH "${RUST_LIB_DIR}"
-  )
-  message(STATUS "Setting RPATH (onnxruntime not found):")
-  message(STATUS "  RUST_LIB_DIR: ${RUST_LIB_DIR}")
 endif()
 
 file(COPY ${PROJECT_SOURCE_DIR}/tools/default.yaml
